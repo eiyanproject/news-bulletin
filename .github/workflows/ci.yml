@@ -1,0 +1,46 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1" # weekly: new advisories can turn a green tree red
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: cargo audit
+        run: cargo install --locked cargo-audit && cargo audit
+  scraper:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: scraper } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: { python-version-file: scraper/.python-version }
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run pytest
+      - name: pip-audit (hash-pinned lock export)
+        run: |
+          uv export --locked --no-dev --no-emit-project --format requirements-txt > /tmp/req.txt
+          uv run pip-audit --require-hashes --disable-pip -r /tmp/req.txt
+  web:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: web } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: web/.nvmrc, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm audit --audit-level=high
