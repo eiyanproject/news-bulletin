@@ -1,0 +1,27 @@
+name: schema
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-throwaway
+          POSTGRES_DB: news_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:ci-throwaway@localhost:5432/news_ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install sqlx-cli
+        run: cargo install sqlx-cli --version 0.8.2 --no-default-features --features postgres,rustls --locked
+      - name: Migrate twice and run schema tests
+        run: scripts/test-schema.sh
