@@ -2,7 +2,6 @@
 
 use std::io::Write;
 use std::net::SocketAddr;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -15,6 +14,9 @@ use tower::ServiceExt;
 
 use crate::auth::{shared, DenyAllVerifier, TokenVerifier, TrustedNetworks, PUBLIC_PATHS, PUBLIC_PREFIXES};
 use crate::error::AppError;
+use crate::metrics::Metrics;
+use crate::store::{JobStats, SourceHealth, Store};
+use async_trait::async_trait;
 use crate::{app, AppState};
 
 const LAN: &str = "192.168.1.10:5000";
@@ -33,11 +35,42 @@ impl TokenVerifier for BrokenVerifier {
     }
 }
 
+/// A database that can be switched down, behind on migrations, or given job rows.
+struct FakeStore {
+    up: Mutex<bool>,
+    migrated: Mutex<bool>,
+    jobs: Mutex<JobStats>,
+}
+impl FakeStore {
+    fn healthy() -> Arc<FakeStore> {
+        Arc::new(FakeStore { up: Mutex::new(true), migrated: Mutex::new(true), jobs: Mutex::new(JobStats::default()) })
+    }
+}
+#[async_trait]
+impl Store for FakeStore {
+    async fn ping(&self) -> Result<(), String> {
+        if *self.up.lock().unwrap() { Ok(()) } else { Err("connection refused postgres://u:secret@db".into()) }
+    }
+    async fn migrations_current(&self) -> Result<bool, String> {
+        Ok(*self.migrated.lock().unwrap())
+    }
+    async fn job_stats(&self) -> Result<JobStats, String> {
+        self.ping().await?;
+        Ok(self.jobs.lock().unwrap().clone())
+    }
+}
+
 fn state(v: Arc<dyn TokenVerifier>) -> AppState {
+    state_with(v, FakeStore::healthy(), true)
+}
+
+fn state_with(v: Arc<dyn TokenVerifier>, store: Arc<FakeStore>, access: bool) -> AppState {
     AppState {
         trusted: Arc::new(TrustedNetworks::parse("192.168.1.0/24,100.64.0.0/10").unwrap()),
         verifier: v,
-        ready: Arc::new(AtomicBool::new(true)),
+        store,
+        metrics: Arc::new(Metrics::default()),
+        access_configured: access,
     }
 }
 
@@ -198,4 +231,97 @@ async fn logs_are_json_lines_and_hold_the_detail() {
         assert!(v.get("level").is_some() && v.get("timestamp").is_some());
     }
     assert!(text.contains("SELECT * FROM stories"), "detail is logged server-side");
+}
+
+fn lan(p: &str) -> Request<Body> {
+    req(p, Some(LAN), &[])
+}
+
+#[tokio::test]
+async fn healthz_and_readyz_are_200_when_healthy() {
+    for p in ["/healthz", "/readyz"] {
+        let (s, _) = call(router(shared(DenyAllVerifier)), lan(p)).await;
+        assert_eq!(s, StatusCode::OK, "{p}");
+    }
+}
+
+#[tokio::test]
+async fn db_down_makes_readyz_503_but_healthz_stays_200() {
+    let store = FakeStore::healthy();
+    *store.up.lock().unwrap() = false;
+    let r = app::build_router(state_with(shared(DenyAllVerifier), store, true));
+    let (s, b) = call(r.clone(), req("/readyz", Some(STRANGER), &[])).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(b, r#"{"error":"Something went wrong.","code":"internal"}"#);
+    assert!(!b.contains("secret") && !b.contains("postgres"));
+    let (s, _) = call(r, req("/healthz", Some(STRANGER), &[])).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn pending_migrations_or_missing_access_config_make_readyz_503() {
+    let store = FakeStore::healthy();
+    *store.migrated.lock().unwrap() = false;
+    let r = app::build_router(state_with(shared(DenyAllVerifier), store, true));
+    assert_eq!(call(r, lan("/readyz")).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    let r = app::build_router(state_with(shared(DenyAllVerifier), FakeStore::healthy(), false));
+    assert_eq!(call(r, lan("/readyz")).await.0, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn metrics_lists_red_series_and_build_info() {
+    let r = router(shared(DenyAllVerifier));
+    call(r.clone(), lan("/healthz")).await;
+    call(r.clone(), lan("/api/boom")).await;
+    call(r.clone(), req("/nope/123", Some(STRANGER), &[])).await;
+    let (s, b) = call(r, lan("/metrics")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(b.contains(&format!(
+        r#"news_bulletin_build_info{{version="{}",commit="{}"}} 1"#,
+        crate::metrics::VERSION,
+        crate::metrics::COMMIT
+    )));
+    assert!(b.contains(r#"news_bulletin_http_requests_total{method="GET",route="/healthz",status="200"} 1"#), "{b}");
+    assert!(b.contains(r#"news_bulletin_http_requests_total{method="GET",route="/api/boom",status="500"} 1"#), "{b}");
+    assert!(b.contains(r#"news_bulletin_http_request_errors_total{method="GET",route="/api/boom"} 1"#), "{b}");
+    // raw paths never become labels
+    assert!(b.contains(r#"route="unmatched",status="401""#), "{b}");
+    assert!(!b.contains("/nope/123"));
+    assert!(b.contains(r#"news_bulletin_http_request_duration_seconds_count{method="GET",route="/healthz"} 1"#));
+    assert!(b.contains("news_bulletin_http_request_duration_seconds_bucket{method=\"GET\",route=\"/healthz\",le=\"+Inf\"} 1"));
+}
+
+#[tokio::test]
+async fn consecutive_failure_gauge_follows_job_results() {
+    let store = FakeStore::healthy();
+    let r = app::build_router(state_with(shared(DenyAllVerifier), store.clone(), true));
+    let set = |failures: i64, ok: Option<f64>| {
+        *store.jobs.lock().unwrap() = JobStats {
+            by_status: vec![("failed".into(), failures), ("succeeded".into(), 4)],
+            sources: vec![SourceHealth { source: "nhk \"news\"".into(), last_success: ok, consecutive_failures: failures }],
+        };
+    };
+    set(0, Some(1_700_000_000.0));
+    let (_, b) = call(r.clone(), lan("/metrics")).await;
+    assert!(b.contains(r#"news_bulletin_source_consecutive_failures{source="nhk \"news\""} 0"#), "{b}");
+    assert!(b.contains(r#"news_bulletin_source_last_success_timestamp_seconds{source="nhk \"news\""} 1700000000"#), "{b}");
+    assert!(b.contains(r#"news_bulletin_jobs{status="succeeded"} 4"#));
+    assert!(b.contains(r#"news_bulletin_jobs{status="queued"} 0"#));
+    set(2, Some(1_700_000_000.0)); // two jobs fail
+    let (_, b) = call(r, lan("/metrics")).await;
+    assert!(b.contains(r#"news_bulletin_source_consecutive_failures{source="nhk \"news\""} 2"#), "{b}");
+    assert!(b.contains(r#"news_bulletin_jobs{status="failed"} 2"#));
+}
+
+#[tokio::test]
+async fn metrics_survive_a_database_outage() {
+    let store = FakeStore::healthy();
+    *store.up.lock().unwrap() = false;
+    let r = app::build_router(state_with(shared(DenyAllVerifier), store, true));
+    let (s, b) = call(r, lan("/metrics")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(b.contains("news_bulletin_job_metrics_up 0"));
+    assert!(b.contains("news_bulletin_build_info"));
+    assert!(!b.contains("news_bulletin_source_consecutive_failures{"));
+    assert!(!b.contains("secret"));
 }

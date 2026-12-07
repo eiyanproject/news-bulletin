@@ -3,16 +3,20 @@ mod auth;
 mod config;
 mod error;
 mod logging;
+mod metrics;
+mod store;
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct AppState {
     pub trusted: Arc<auth::TrustedNetworks>,
     pub verifier: Arc<dyn auth::TokenVerifier>,
-    pub ready: Arc<AtomicBool>,
+    pub store: Arc<dyn store::Store>,
+    pub metrics: Arc<metrics::Metrics>,
+    /// Cloudflare Access settings are present (they are required at startup).
+    pub access_configured: bool,
 }
 
 #[tokio::main]
@@ -32,13 +36,23 @@ async fn main() {
             std::process::exit(78);
         }
     };
+    let store: Arc<dyn store::Store> = match store::PgStore::connect_lazy(&config.database_url) {
+        Ok(s) => Arc::new(s),
+        Err(_) => {
+            // The error text is not logged: it may echo the URL, which holds a password.
+            tracing::error!("cannot start: DATABASE_URL is not a valid database URL");
+            std::process::exit(78);
+        }
+    };
     let state = AppState {
         trusted: Arc::new(trusted),
         // Fails closed until the Cloudflare Access verifier is built.
         verifier: auth::shared(auth::DenyAllVerifier),
-        ready: Arc::new(AtomicBool::new(false)),
+        store,
+        metrics: Arc::new(metrics::Metrics::default()),
+        access_configured: !config.cf_access_team_domain.is_empty() && !config.cf_access_aud.is_empty(),
     };
-    let router = app::build_router(state.clone());
+    let router = app::build_router(state);
     let listener = match tokio::net::TcpListener::bind(&config.bind_addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -46,8 +60,6 @@ async fn main() {
             std::process::exit(78);
         }
     };
-    // No database yet, so the service is ready once it is listening.
-    state.ready.store(true, Ordering::Relaxed);
     tracing::info!(addr = %config.bind_addr, "listening");
     if let Err(e) = axum::serve(
         listener,
