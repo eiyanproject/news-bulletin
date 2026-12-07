@@ -71,5 +71,17 @@ SELECT pg_temp.assert((SELECT count(*) FROM event)=0, 'empty event removed');
 -- parents survive
 SELECT pg_temp.assert((SELECT count(*) FROM tag)=2 AND (SELECT count(*) FROM entity)=1, 'tags/entities kept');
 
+-- source_job_health: consecutive failures reset by a success, per source
+INSERT INTO watch (query, sources) VALUES ('hw', ARRAY['alpha','beta']);
+INSERT INTO job (watch_id, status, finished_at) SELECT id, 'failed', now() FROM watch WHERE query='hw';
+INSERT INTO job (watch_id, status, finished_at) SELECT id, 'failed', now() FROM watch WHERE query='hw';
+SELECT pg_temp.assert((SELECT consecutive_failures FROM source_job_health WHERE source='alpha')=2, 'alpha 2 failures');
+SELECT pg_temp.assert((SELECT last_success_at FROM source_job_health WHERE source='alpha') IS NULL, 'alpha never succeeded');
+INSERT INTO job (watch_id, status, finished_at) SELECT id, 'succeeded', now() FROM watch WHERE query='hw';
+SELECT pg_temp.assert((SELECT consecutive_failures FROM source_job_health WHERE source='beta')=0, 'success resets');
+SELECT pg_temp.assert((SELECT last_success_at FROM source_job_health WHERE source='beta') IS NOT NULL, 'last success set');
+INSERT INTO job (watch_id, status, finished_at) SELECT id, 'failed', now() FROM watch WHERE query='hw';
+SELECT pg_temp.assert((SELECT consecutive_failures FROM source_job_health WHERE source='alpha')=1, 'failure after success counts 1');
+
 ROLLBACK;
 SELECT 'schema tests passed' AS result;
