@@ -5,7 +5,7 @@
 use std::fmt;
 
 pub const REQUIRED: &[&str] = &["DATABASE_URL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD"];
-pub const OPTIONAL: &[&str] = &["BIND_ADDR", "PIN_HASH", "PIN_MAX_ATTEMPTS", "PIN_LOCKOUT_SECONDS"];
+pub const OPTIONAL: &[&str] = &["BIND_ADDR", "TRUSTED_NETWORKS", "PIN_HASH", "PIN_MAX_ATTEMPTS", "PIN_LOCKOUT_SECONDS"];
 pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
 
 #[derive(Debug, PartialEq)]
@@ -34,6 +34,8 @@ pub struct Config {
     pub cf_access_team_domain: String,
     pub cf_access_aud: String,
     pub bind_addr: String,
+    /// Raw comma-separated CIDRs; parsed by `auth::TrustedNetworks`.
+    pub trusted_networks: String,
     pub pin_hash: Option<String>,
     pub pin_max_attempts: u32,
     pub pin_lockout_seconds: u64,
@@ -68,6 +70,7 @@ impl Config {
             cf_access_team_domain: get("CF_ACCESS_TEAM_DOMAIN").unwrap(),
             cf_access_aud: get("CF_ACCESS_AUD").unwrap(),
             bind_addr: get("BIND_ADDR").unwrap_or_else(|| DEFAULT_BIND_ADDR.to_string()),
+            trusted_networks: get("TRUSTED_NETWORKS").unwrap_or_default(),
             pin_hash: get("PIN_HASH"),
             pin_max_attempts: num("PIN_MAX_ATTEMPTS", 5)? as u32,
             pin_lockout_seconds: num("PIN_LOCKOUT_SECONDS", 900)?,
