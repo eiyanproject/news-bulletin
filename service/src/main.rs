@@ -1,3 +1,4 @@
+mod access;
 mod app;
 mod auth;
 mod config;
@@ -13,6 +14,8 @@ pub struct AppState {
     pub trusted: Arc<auth::TrustedNetworks>,
     pub verifier: Arc<dyn auth::TokenVerifier>,
     pub ready: Arc<AtomicBool>,
+    /// Host header value of the public hostname (lower-case, no port).
+    pub public_host: Arc<str>,
 }
 
 #[tokio::main]
@@ -32,10 +35,27 @@ async fn main() {
             std::process::exit(78);
         }
     };
+    // Without both settings the public hostname is denied outright (fail
+    // closed) and /readyz says so. LAN/Tailscale callers are unaffected.
+    let verifier: Arc<dyn auth::TokenVerifier> = match (&config.cf_access_team_domain, &config.cf_access_aud) {
+        (Some(team), Some(aud)) => {
+            let v = Arc::new(access::CfAccessVerifier::new(team, aud));
+            access::spawn_refresher(v.clone());
+            v
+        }
+        (team, aud) => {
+            tracing::error!(
+                missing = ?[(team.is_none(), "CF_ACCESS_TEAM_DOMAIN"), (aud.is_none(), "CF_ACCESS_AUD")]
+                    .iter().filter(|(m, _)| *m).map(|(_, n)| *n).collect::<Vec<_>>(),
+                "Cloudflare Access is not configured: every request to the public hostname will be denied"
+            );
+            auth::shared(auth::DenyAllVerifier)
+        }
+    };
     let state = AppState {
         trusted: Arc::new(trusted),
-        // Fails closed until the Cloudflare Access verifier is built.
-        verifier: auth::shared(auth::DenyAllVerifier),
+        verifier,
+        public_host: Arc::from(config.public_hostname.as_str()),
         ready: Arc::new(AtomicBool::new(false)),
     };
     let router = app::build_router(state.clone());

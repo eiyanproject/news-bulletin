@@ -11,9 +11,12 @@ ones. A request is allowed only if:
 3. it came via Cloudflare (has `Cf-Access-Jwt-Assertion`, `Cf-Connecting-Ip` or
    `Cf-Ray`) and the Access token verifies for this app's audience.
 
-Requests via Cloudflare never pass on source address, because the proxy in
-front of the public hostname sits inside the trusted range. Until the token
-verifier is built (it currently accepts nothing) the public hostname is closed.
+Requests via Cloudflare, or whose `Host` is `PUBLIC_HOSTNAME`, never pass on
+source address, because the proxy in front of the public hostname sits inside
+the trusted range. Without a token they get `401`; with a token that is
+expired, for another audience or issuer, forged or malformed they get `403`;
+with `CF_ACCESS_*` unset every such request gets `403` and `/readyz` answers
+503. See `docs/exposure.md` for the full model.
 `X-Forwarded-For` is never read. Anything that cannot be decided (no source
 address, verifier error, panic) is denied.
 
@@ -32,7 +35,7 @@ The only routes reachable without a caller. A test fails if this list and
 <!-- public-paths:end -->
 
 `/assets/` is a prefix (static files of the app shell; `..`, `%` and `//` are
-refused). The others are exact. `/readyz` answers 503 until the service is ready.
+refused). The others are exact. `/readyz` answers 503 until the service is ready, and while Cloudflare Access is not configured.
 
 ## Error shape
 

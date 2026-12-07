@@ -13,7 +13,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-use crate::auth::{shared, DenyAllVerifier, TokenVerifier, TrustedNetworks, PUBLIC_PATHS, PUBLIC_PREFIXES};
+use crate::auth::{shared, Denial, DenyAllVerifier, TokenVerifier, TrustedNetworks, PUBLIC_PATHS, PUBLIC_PREFIXES};
 use crate::error::AppError;
 use crate::{app, AppState};
 
@@ -22,19 +22,26 @@ const STRANGER: &str = "203.0.113.9:5000";
 
 struct AcceptToken(&'static str);
 impl TokenVerifier for AcceptToken {
-    fn verify(&self, t: &str) -> Result<bool, String> {
-        Ok(t == self.0)
+    fn verify(&self, t: &str) -> Result<(), Denial> {
+        if t == self.0 { Ok(()) } else { Err(Denial::BadSignature) }
+    }
+    fn configured(&self) -> bool {
+        true
     }
 }
 struct BrokenVerifier;
 impl TokenVerifier for BrokenVerifier {
-    fn verify(&self, _: &str) -> Result<bool, String> {
-        Err("jwks unavailable".into())
+    fn verify(&self, _: &str) -> Result<(), Denial> {
+        Err(Denial::Other)
+    }
+    fn configured(&self) -> bool {
+        true
     }
 }
 
 fn state(v: Arc<dyn TokenVerifier>) -> AppState {
     AppState {
+        public_host: Arc::from("news.eiyanproject.com"),
         trusted: Arc::new(TrustedNetworks::parse("192.168.1.0/24,100.64.0.0/10").unwrap()),
         verifier: v,
         ready: Arc::new(AtomicBool::new(true)),
@@ -106,27 +113,77 @@ async fn cloudflare_requests_ignore_source_address() {
     // Proxy sits inside the trusted range, but the request came via Cloudflare.
     let h = [("cf-connecting-ip", "198.51.100.7")];
     let (s, _) = call(router(shared(DenyAllVerifier)), req("/api/ok", Some(LAN), &h)).await;
-    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(s, StatusCode::FORBIDDEN); // Access not configured: fail closed
+    let (s, _) = call(router(shared(AcceptToken("good"))), req("/api/ok", Some(LAN), &h)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED); // via Cloudflare but no token
     let h = [("cf-access-jwt-assertion", "good")];
     let (s, _) = call(router(shared(AcceptToken("good"))), req("/api/ok", Some(STRANGER), &h)).await;
     assert_eq!(s, StatusCode::OK);
     let h = [("cf-access-jwt-assertion", "bad")];
+    let (s, b) = call(router(shared(AcceptToken("good"))), req("/api/ok", Some(LAN), &h)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(b.contains(r#""code":"forbidden""#));
+}
+
+#[tokio::test]
+async fn public_hostname_needs_a_token_even_without_cloudflare_headers() {
+    // Caddy forwards Host unchanged; its address is in the trusted range.
+    for host in ["news.eiyanproject.com", "News.EiyanProject.com:443", "news.eiyanproject.com."] {
+        let h = [("host", host)];
+        let (s, _) = call(router(shared(AcceptToken("good"))), req("/api/ok", Some(LAN), &h)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{host}");
+        let h = [("host", host), ("cf-access-jwt-assertion", "good")];
+        let (s, _) = call(router(shared(AcceptToken("good"))), req("/api/ok", Some(LAN), &h)).await;
+        assert_eq!(s, StatusCode::OK, "{host}");
+        let h = [("host", host), ("cf-access-jwt-assertion", "forged")];
+        let (s, _) = call(router(shared(AcceptToken("good"))), req("/api/ok", Some(LAN), &h)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{host}");
+    }
+    // LAN host name from a trusted address still passes; X-Forwarded-Host is ignored.
+    let h = [("host", "192.168.1.5:8080"), ("x-forwarded-host", "news.eiyanproject.com")];
     let (s, _) = call(router(shared(AcceptToken("good"))), req("/api/ok", Some(LAN), &h)).await;
-    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn unconfigured_access_denies_all_public_host_requests_but_not_lan() {
+    let paths = ["/api/ok", "/api/nope", "/", "/api/boom"];
+    for p in paths {
+        for h in [
+            vec![("host", "news.eiyanproject.com")],
+            vec![("host", "news.eiyanproject.com"), ("cf-access-jwt-assertion", "good")],
+            vec![("cf-ray", "abc")],
+            vec![("cf-access-jwt-assertion", "good")],
+        ] {
+            let (s, _) = call(router(shared(DenyAllVerifier)), req(p, Some(LAN), &h)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{p} {h:?}");
+        }
+    }
+    let (s, _) = call(router(shared(DenyAllVerifier)), req("/api/ok", Some(LAN), &[])).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn readyz_reports_missing_access_settings() {
+    let (s, b) = call(router(shared(DenyAllVerifier)), req("/readyz", Some(STRANGER), &[])).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(b.contains(r#""cloudflare_access":"not_configured""#));
+    let (s, b) = call(router(shared(AcceptToken("good"))), req("/readyz", Some(STRANGER), &[])).await;
+    assert_eq!((s, b.as_str()), (StatusCode::OK, "ready"));
 }
 
 #[tokio::test]
 async fn verifier_failure_denies() {
     let h = [("cf-access-jwt-assertion", "good")];
     let (s, b) = call(router(shared(BrokenVerifier)), req("/api/ok", Some(LAN), &h)).await;
-    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(!b.contains("jwks"));
 }
 
 #[tokio::test]
 async fn public_paths_need_no_caller() {
     for p in ["/healthz", "/metrics", "/readyz"] {
-        let (s, _) = call(router(shared(DenyAllVerifier)), req(p, Some(STRANGER), &[])).await;
+        let (s, _) = call(router(shared(AcceptToken("good"))), req(p, Some(STRANGER), &[])).await;
         assert_eq!(s, StatusCode::OK, "{p}");
     }
     // Public but unregistered: 404, not 200 and not a leak.
@@ -198,4 +255,25 @@ async fn logs_are_json_lines_and_hold_the_detail() {
         assert!(v.get("level").is_some() && v.get("timestamp").is_some());
     }
     assert!(text.contains("SELECT * FROM stories"), "detail is logged server-side");
+}
+
+/// docs/exposure.md carries the bind default and the public paths in marked
+/// blocks; they must equal the code.
+#[test]
+fn exposure_doc_matches_bind_config_and_public_paths() {
+    let doc = include_str!("../../docs/exposure.md");
+    let block = |name: &str| -> String {
+        doc.split(&format!("<!-- {name}:start -->")).nth(1).and_then(|s| s.split(&format!("<!-- {name}:end -->")).next())
+            .unwrap_or_else(|| panic!("marker {name} in docs/exposure.md")).to_string()
+    };
+    let ticks = |t: &str| -> Vec<String> {
+        t.split('`').skip(1).step_by(2).map(str::to_string).collect()
+    };
+    assert_eq!(ticks(&block("bind-default")), vec![crate::config::DEFAULT_BIND_ADDR.to_string()]);
+    assert_eq!(ticks(&block("public-hostname-default")), vec![crate::config::DEFAULT_PUBLIC_HOSTNAME.to_string()]);
+    let mut documented = ticks(&block("exposure-public-paths"));
+    documented.sort();
+    let mut code: Vec<String> = PUBLIC_PATHS.iter().chain(PUBLIC_PREFIXES.iter()).map(|s| s.to_string()).collect();
+    code.sort();
+    assert_eq!(documented, code);
 }
