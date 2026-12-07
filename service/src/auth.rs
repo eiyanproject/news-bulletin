@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Request, State};
+use axum::http::header;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -35,17 +36,36 @@ pub fn is_public(path: &str) -> bool {
     })
 }
 
-/// Checks a Cloudflare Access token. `Ok(true)` only for a token that is valid
-/// for this app's audience. Any `Err` or `Ok(false)` denies.
-pub trait TokenVerifier: Send + Sync {
-    fn verify(&self, token: &str) -> Result<bool, String>;
+/// Why a Cloudflare Access token was refused. Logged by name only; never
+/// shown to the client and never carries token contents.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Denial {
+    NotConfigured,
+    Malformed,
+    UnknownKey,
+    BadSignature,
+    Expired,
+    WrongAudience,
+    WrongIssuer,
+    Other,
 }
 
-/// Used until a real verifier exists (fails closed: no token is ever valid).
+/// Checks a Cloudflare Access token. `Ok(())` only for a token that is valid
+/// for this app (signature, issuer, audience, expiry). Anything else denies.
+pub trait TokenVerifier: Send + Sync {
+    fn verify(&self, token: &str) -> Result<(), Denial>;
+    /// Are the Access settings present? `/readyz` reports `false`.
+    fn configured(&self) -> bool;
+}
+
+/// Used when `CF_ACCESS_*` are not set (fails closed: no token is ever valid).
 pub struct DenyAllVerifier;
 impl TokenVerifier for DenyAllVerifier {
-    fn verify(&self, _token: &str) -> Result<bool, String> {
-        Ok(false)
+    fn verify(&self, _token: &str) -> Result<(), Denial> {
+        Err(Denial::NotConfigured)
+    }
+    fn configured(&self) -> bool {
+        false
     }
 }
 
@@ -102,21 +122,46 @@ impl TrustedNetworks {
     }
 }
 
+enum Verdict {
+    Allow,
+    /// No credentials at all: 401.
+    NoCredentials,
+    /// Credentials present but refused, or Access unusable: 403.
+    Refused(Denial),
+}
+
+/// The Host header without port, lower-cased. Only `Host` is read, never
+/// `X-Forwarded-Host`.
+fn request_host(req: &Request) -> Option<String> {
+    let raw = req.headers().get(header::HOST)?.to_str().ok()?;
+    let host = raw.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map_or(raw, |(h, _)| h);
+    Some(host.trim_end_matches('.').to_ascii_lowercase())
+}
+
 /// Decide whether the caller is valid. Any failure to decide is a denial.
-fn caller_is_valid(state: &AppState, req: &Request) -> Result<bool, String> {
+fn judge(state: &AppState, req: &Request) -> Result<Verdict, String> {
     let headers = req.headers();
-    let via_cloudflare = CF_MARKER_HEADERS.iter().any(|h| headers.contains_key(*h));
+    let on_public_host = request_host(req).is_some_and(|h| h == *state.public_host);
+    let via_cloudflare = on_public_host || CF_MARKER_HEADERS.iter().any(|h| headers.contains_key(*h));
     if !via_cloudflare {
         let peer = req
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0.ip())
             .ok_or_else(|| "no source address on request".to_string())?;
-        return Ok(state.trusted.contains(peer));
+        return Ok(if state.trusted.contains(peer) { Verdict::Allow } else { Verdict::NoCredentials });
+    }
+    // Public-hostname path: only a valid Access token passes.
+    if !state.verifier.configured() {
+        return Ok(Verdict::Refused(Denial::NotConfigured));
     }
     match headers.get(CF_JWT_HEADER).map(|v| v.to_str()) {
-        Some(Ok(token)) if !token.is_empty() => state.verifier.verify(token),
-        _ => Ok(false),
+        None => Ok(Verdict::NoCredentials),
+        Some(Ok(token)) if !token.is_empty() => Ok(match state.verifier.verify(token) {
+            Ok(()) => Verdict::Allow,
+            Err(d) => Verdict::Refused(d),
+        }),
+        Some(_) => Ok(Verdict::Refused(Denial::Malformed)),
     }
 }
 
@@ -125,11 +170,15 @@ pub async fn require_caller(State(state): State<AppState>, req: Request, next: N
     if is_public(&path) {
         return next.run(req).await;
     }
-    match caller_is_valid(&state, &req) {
-        Ok(true) => next.run(req).await,
-        Ok(false) => {
+    match judge(&state, &req) {
+        Ok(Verdict::Allow) => next.run(req).await,
+        Ok(Verdict::NoCredentials) => {
             tracing::warn!(path = %path, "request denied: no valid caller");
             AppError::Unauthenticated.into_response()
+        }
+        Ok(Verdict::Refused(reason)) => {
+            tracing::warn!(path = %path, reason = ?reason, "request denied: Cloudflare Access token refused");
+            AppError::Forbidden.into_response()
         }
         Err(detail) => {
             tracing::error!(path = %path, detail = %detail, "access check failed; denying");

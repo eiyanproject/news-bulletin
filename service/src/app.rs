@@ -41,11 +41,21 @@ async fn healthz() -> &'static str {
 }
 
 async fn readyz(State(state): State<AppState>) -> Response {
-    if state.ready.load(Ordering::Relaxed) {
-        "ready".into_response()
-    } else {
-        error_response(StatusCode::SERVICE_UNAVAILABLE)
+    if !state.ready.load(Ordering::Relaxed) {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE);
     }
+    if !state.verifier.configured() {
+        // Names the failing check only; no values. The public hostname is
+        // denied until CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD are set.
+        let mut res = Response::new(axum::body::Body::from(
+            r#"{"error":"Not ready.","code":"not_ready","checks":{"cloudflare_access":"not_configured"}}"#,
+        ));
+        *res.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+        res.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        res.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        return res;
+    }
+    "ready".into_response()
 }
 
 async fn metrics() -> impl IntoResponse {
