@@ -1,0 +1,15 @@
+name: service
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - run: scripts/check-env-example.sh
+      - run: cargo test
+        working-directory: service

@@ -15,6 +15,7 @@ full history and a self-test that a planted fake key fails the scan.
 | `REDDIT_CLIENT_SECRET` | worker | yes | none | yes | LXC env file |
 | `REDDIT_USER_AGENT` | worker | yes | none | no | LXC env file |
 | `BIND_ADDR` | service | no | `127.0.0.1:8080` | no | LXC env file |
+| `TRUSTED_NETWORKS` | service | no | unset (nobody trusted by address) | no | LXC env file |
 | `PIN_HASH` | service | no | unset (unlock refused) | yes (hash of the PIN, never the PIN) | LXC env file |
 | `PIN_MAX_ATTEMPTS` | service | no | `5` | no | LXC env file |
 | `PIN_LOCKOUT_SECONDS` | service | no | `900` | no | LXC env file |
