@@ -1,15 +1,17 @@
-# secrets: never commit; use .env.example as the template
+# Secrets: never commit. Only .env.example is tracked.
 .env
 .env.*
 !.env.example
 *.pem
 *.key
-# build output
+
+# Build output
 target/
 node_modules/
-web/dist/
+dist/
 __pycache__/
 .venv/
+web/dist/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
