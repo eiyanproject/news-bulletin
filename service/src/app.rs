@@ -51,7 +51,11 @@ async fn readyz(State(state): State<AppState>) -> Response {
 async fn metrics() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-        "# HELP news_bulletin_up The service is running.\n# TYPE news_bulletin_up gauge\nnews_bulletin_up 1\n",
+        format!(
+            "# HELP news_bulletin_up The service is running.\n# TYPE news_bulletin_up gauge\nnews_bulletin_up 1\n\
+             # HELP news_bulletin_build_info Version of the running build (delivery record, see CHANGELOG.md).\n# TYPE news_bulletin_build_info gauge\nnews_bulletin_build_info{{version=\"{}\"}} 1\n",
+            env!("CARGO_PKG_VERSION")
+        ),
     )
 }
 
