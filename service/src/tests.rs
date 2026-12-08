@@ -135,6 +135,16 @@ async fn public_paths_need_no_caller() {
 }
 
 #[tokio::test]
+async fn metrics_carry_build_info_matching_changelog() {
+    let (_, body) = call(router(shared(DenyAllVerifier)), req("/metrics", Some(STRANGER), &[])).await;
+    let v = env!("CARGO_PKG_VERSION");
+    assert!(body.contains(&format!("news_bulletin_build_info{{version=\"{v}\"}} 1")));
+    // Rollback record: the running version must have a changelog entry.
+    let log = include_str!("../../CHANGELOG.md");
+    assert!(log.contains(&format!("## [{v}]")), "CHANGELOG.md has no entry for {v}");
+}
+
+#[tokio::test]
 async fn forced_internal_errors_are_generic() {
     for p in ["/api/boom", "/api/panic"] {
         let (s, b) = call(router(shared(DenyAllVerifier)), req(p, Some(LAN), &[])).await;

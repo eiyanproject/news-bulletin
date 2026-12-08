@@ -1,0 +1,13 @@
+name: viewpoints
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test viewpoints doc is complete and its references exist
+        run: scripts/check-test-viewpoints.sh
