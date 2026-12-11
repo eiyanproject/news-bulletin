@@ -11,5 +11,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88.0
       - run: scripts/check-env-example.sh
+      - run: scripts/check-dependabot.sh
       - run: cargo test
         working-directory: service

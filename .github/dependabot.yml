@@ -1,0 +1,32 @@
+# Dependency update PRs (SEC-04). Policy and fix times: docs/dependency-updates.md.
+# scripts/check-dependabot.sh fails CI if a manifest exists with no entry here.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /service
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+  # The worker (uv) and web app (npm) do not exist yet. Dependabot reports an
+  # error for a missing directory, so enable each block in the same change that
+  # adds the manifest (the check script enforces this). Adjust the directory.
+  #
+  # - package-ecosystem: uv
+  #   directory: /worker
+  #   schedule: { interval: weekly, day: monday }
+  #   open-pull-requests-limit: 5
+  #   groups:
+  #     uv-minor-patch:
+  #       update-types: [minor, patch]
+  # - package-ecosystem: npm
+  #   directory: /web
+  #   schedule: { interval: weekly, day: monday }
+  #   open-pull-requests-limit: 5
+  #   groups:
+  #     npm-minor-patch:
+  #       update-types: [minor, patch]
