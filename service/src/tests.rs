@@ -33,11 +33,31 @@ impl TokenVerifier for BrokenVerifier {
     }
 }
 
+struct OkDb;
+impl crate::db::DbCheck for OkDb {
+    fn check(&self) -> crate::db::BoxFut {
+        Box::pin(async { Ok(()) })
+    }
+}
+struct DownDb;
+impl crate::db::DbCheck for DownDb {
+    fn check(&self) -> crate::db::BoxFut {
+        Box::pin(async { Err("connection refused: secret-host".to_string()) })
+    }
+}
+struct HangDb;
+impl crate::db::DbCheck for HangDb {
+    fn check(&self) -> crate::db::BoxFut {
+        Box::pin(std::future::pending())
+    }
+}
+
 fn state(v: Arc<dyn TokenVerifier>) -> AppState {
     AppState {
         trusted: Arc::new(TrustedNetworks::parse("192.168.1.0/24,100.64.0.0/10").unwrap()),
         verifier: v,
         ready: Arc::new(AtomicBool::new(true)),
+        db: Arc::new(OkDb),
     }
 }
 
@@ -198,4 +218,42 @@ async fn logs_are_json_lines_and_hold_the_detail() {
         assert!(v.get("level").is_some() && v.get("timestamp").is_some());
     }
     assert!(text.contains("SELECT * FROM stories"), "detail is logged server-side");
+}
+
+async fn readyz_status(db: Arc<dyn crate::db::DbCheck>, ready: bool) -> (StatusCode, String) {
+    let mut st = state(shared(DenyAllVerifier));
+    st.db = db;
+    st.ready = Arc::new(AtomicBool::new(ready));
+    let mut req = Request::builder().uri("/readyz").body(Body::empty()).unwrap();
+    req.extensions_mut().insert(ConnectInfo(LAN.parse::<SocketAddr>().unwrap()));
+    let res = app::build_router(st).oneshot(req).await.unwrap();
+    let status = res.status();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn readyz_ok_when_database_answers() {
+    let (s, b) = readyz_status(Arc::new(OkDb), true).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b, "ready");
+}
+
+#[tokio::test]
+async fn readyz_503_when_database_down_without_leaking_detail() {
+    let (s, b) = readyz_status(Arc::new(DownDb), true).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!b.contains("secret-host") && !b.contains("refused"));
+}
+
+#[tokio::test]
+async fn readyz_503_when_not_started() {
+    let (s, _) = readyz_status(Arc::new(OkDb), false).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn readyz_503_when_database_hangs() {
+    let (s, _) = readyz_status(Arc::new(HangDb), true).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
 }

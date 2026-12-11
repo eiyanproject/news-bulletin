@@ -32,7 +32,16 @@ The only routes reachable without a caller. A test fails if this list and
 <!-- public-paths:end -->
 
 `/assets/` is a prefix (static files of the app shell; `..`, `%` and `//` are
-refused). The others are exact. `/readyz` answers 503 until the service is ready.
+refused). The others are exact. `/readyz` answers 503 until the service is ready (pool connected and
+migrations applied at startup), and again whenever `SELECT 1` on the Postgres
+pool fails or takes longer than 2 s. The 503 body is the generic JSON error;
+the cause goes to the log only.
+
+## Startup
+
+The service connects the sqlx pool (max 5 connections) and applies
+`service/migrations/` before it binds the port. If either fails it logs the
+error (never the URL) and exits with status 1.
 
 ## Error shape
 

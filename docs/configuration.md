@@ -20,6 +20,8 @@ full history and a self-test that a planted fake key fails the scan.
 | `PIN_MAX_ATTEMPTS` | service | no | `5` | no | LXC env file |
 | `PIN_LOCKOUT_SECONDS` | service | no | `900` | no | LXC env file |
 
+The service also exits (status 1) if it cannot connect to `DATABASE_URL` or apply migrations.
+
 Missing or blank required variables make the service exit with status 78 and a
 message naming the variables (never their values).
 

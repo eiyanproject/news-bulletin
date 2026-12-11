@@ -41,10 +41,19 @@ async fn healthz() -> &'static str {
 }
 
 async fn readyz(State(state): State<AppState>) -> Response {
-    if state.ready.load(Ordering::Relaxed) {
-        "ready".into_response()
-    } else {
-        error_response(StatusCode::SERVICE_UNAVAILABLE)
+    if !state.ready.load(Ordering::Relaxed) {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    match tokio::time::timeout(crate::db::READY_TIMEOUT, state.db.check()).await {
+        Ok(Ok(())) => "ready".into_response(),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "readyz: database check failed");
+            error_response(StatusCode::SERVICE_UNAVAILABLE)
+        }
+        Err(_) => {
+            tracing::warn!("readyz: database check timed out");
+            error_response(StatusCode::SERVICE_UNAVAILABLE)
+        }
     }
 }
 
