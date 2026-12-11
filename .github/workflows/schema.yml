@@ -20,7 +20,7 @@ jobs:
     env:
       DATABASE_URL: postgres://postgres:ci-throwaway@localhost:5432/news_ci
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install sqlx-cli
         run: cargo install sqlx-cli --version 0.8.2 --no-default-features --features postgres,rustls --locked
       - name: Migrate twice and run schema tests
