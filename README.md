@@ -150,5 +150,6 @@ From the plan's risks. These are accepted for now, not solved.
 - **Duplicates.** Syndicated wire stories fill the front page unless
   de-duplicated into events.
 - **Hidden categories are not secure** (see Sensitive data).
-- **No backups, restore test, alerts or update procedure yet.** To be planned
-  before Phase 4.
+- **No backups, restore test or alerts yet.** To be planned before Phase 4.
+  Dependency updates are automated (see `docs/dependency-updates.md`); OS and
+  LXC updates are not.
