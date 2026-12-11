@@ -89,6 +89,9 @@ Each line is a check someone can run.
   the Postgres schema, all from a clean checkout.
 - `GET /healthz` returns 200, and `GET /metrics` returns metrics text.
 - A request to an unknown route is denied (404 or 401, never a page).
+- Every `uses:` in `.github/workflows` is pinned to a full commit SHA with the
+  tag in a comment (`scripts/check-actions-pinned.sh` fails CI otherwise).
+  To bump one, look up the new tag's SHA and change both.
 - `git ls-files` contains no `.env` file and no credential; `.env.example`
   exists.
 - This README has the purpose, users, non-goals, sensitive data and known gaps
