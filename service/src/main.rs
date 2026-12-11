@@ -1,6 +1,7 @@
 mod app;
 mod auth;
 mod config;
+mod db;
 mod error;
 mod logging;
 
@@ -13,6 +14,7 @@ pub struct AppState {
     pub trusted: Arc<auth::TrustedNetworks>,
     pub verifier: Arc<dyn auth::TokenVerifier>,
     pub ready: Arc<AtomicBool>,
+    pub db: Arc<dyn db::DbCheck>,
 }
 
 #[tokio::main]
@@ -32,11 +34,19 @@ async fn main() {
             std::process::exit(78);
         }
     };
+    let pool = match db::connect_and_migrate(&config.database_url).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::error!("cannot start: database: {e}");
+            std::process::exit(1);
+        }
+    };
     let state = AppState {
         trusted: Arc::new(trusted),
         // Fails closed until the Cloudflare Access verifier is built.
         verifier: auth::shared(auth::DenyAllVerifier),
         ready: Arc::new(AtomicBool::new(false)),
+        db: Arc::new(db::PoolCheck(pool)),
     };
     let router = app::build_router(state.clone());
     let listener = match tokio::net::TcpListener::bind(&config.bind_addr).await {
@@ -46,7 +56,8 @@ async fn main() {
             std::process::exit(78);
         }
     };
-    // No database yet, so the service is ready once it is listening.
+    // The pool is connected and migrations are applied, so the service is
+    // ready once it is listening. /readyz re-checks the database per call.
     state.ready.store(true, Ordering::Relaxed);
     tracing::info!(addr = %config.bind_addr, "listening");
     if let Err(e) = axum::serve(
