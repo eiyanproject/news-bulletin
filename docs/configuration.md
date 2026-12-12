@@ -25,5 +25,8 @@ message naming the variables (never their values).
 
 Adding a variable: add it to `service/src/config.rs`, to `.env.example` (name
 only), and to this table. `scripts/check-env-example.sh` fails CI if they drift.
+CI job `service` (`.github/workflows/service.yml`) runs that script and
+`cargo test` (including the config tests in `service/src/config.rs`) on every
+push and pull request.
 
 If a secret is ever committed: rotate it first, then clean history.
