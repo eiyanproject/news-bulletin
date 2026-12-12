@@ -8,7 +8,7 @@ full history and a self-test that a planted fake key fails the scan.
 
 | Variable | Used by | Required | Default | Secret | Lives in |
 |---|---|---|---|---|---|
-| `DATABASE_URL` | service, worker | service: yes | none | yes (has password) | LXC env file |
+| `DATABASE_URL` | service, worker | yes | none | yes (has password) | LXC env file |
 | `CF_ACCESS_TEAM_DOMAIN` | service | yes | none | no | LXC env file |
 | `CF_ACCESS_AUD` | service | yes | none | semi (audience tag) | LXC env file |
 | `REDDIT_CLIENT_ID` | worker | yes | none | yes | LXC env file |
@@ -23,7 +23,13 @@ full history and a self-test that a planted fake key fails the scan.
 Missing or blank required variables make the service exit with status 78 and a
 message naming the variables (never their values).
 
-Adding a variable: add it to `service/src/config.rs`, to `.env.example` (name
+The worker (`worker/scraper/config.py`) reads `DATABASE_URL` and the three
+`REDDIT_*` variables from the process environment only (it does not read a
+`.env` file itself; load it with systemd or your shell). If any are missing or
+blank it prints one line naming them (never their values) and exits with
+status 78 before doing anything else.
+
+Adding a variable: add it to `service/src/config.rs` or `worker/scraper/config.py`, to `.env.example` (name
 only), and to this table. `scripts/check-env-example.sh` fails CI if they drift.
 
 If a secret is ever committed: rotate it first, then clean history.
