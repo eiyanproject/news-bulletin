@@ -10,6 +10,10 @@ names=$(grep -ohE '"[A-Z][A-Z0-9_]{3,}"' service/src/config.rs | tr -d '"' | sor
 for n in $names; do
   grep -q "^$n=$" .env.example || { echo "FAIL: $n missing from .env.example" >&2; bad=1; }
 done
+wnames=$(grep -ohE '"[A-Z][A-Z0-9_]{3,}"' worker/scraper/config.py | tr -d '"' | sort -u)
+for n in $wnames; do
+  grep -q "^$n=$" .env.example || { echo "FAIL: $n missing from .env.example (worker)" >&2; bad=1; }
+done
 git check-ignore -q .env || { echo "FAIL: .env is not git-ignored" >&2; bad=1; }
 git check-ignore -q .env.example && { echo "FAIL: .env.example is ignored" >&2; bad=1; }
 exit $bad
